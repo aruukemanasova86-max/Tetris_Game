@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Тетрис</title>
+<style>
+:root{--bg:#f5f4ef;--fg:#1f1f1c;--panel:#e8e6dd;--cell:#dcd9cd;--btn:#d6d3c6;
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--bg:#1b1b19;--fg:#ecebe4;--panel:#2a2a27;--cell:#34342f;--btn:#3b3b36}}
+:root[data-theme="dark"]{--bg:#1b1b19;--fg:#ecebe4;--panel:#2a2a27;--cell:#34342f;--btn:#3b3b36}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;user-select:none;-webkit-user-select:none}
+.game{display:flex;gap:16px;align-items:flex-start}
+#board{height:min(66vh,560px);width:auto;aspect-ratio:1/2;background:var(--panel);border-radius:8px}
+.side{display:flex;flex-direction:column;gap:10px;min-width:96px}
+.box{background:var(--panel);border-radius:8px;padding:8px 10px;font-size:13px}
+.box b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+#next{display:block;width:80px;height:80px;margin-top:4px}
+button{font:inherit;color:var(--fg);background:var(--btn);border:0;border-radius:8px;padding:10px 0;cursor:pointer}
+button:active{opacity:.7}
+.pad{display:grid;grid-template-columns:repeat(5,52px);gap:8px}
+.pad button{font-size:20px;padding:12px 0;touch-action:manipulation}
+.hint{font-size:12px;opacity:.65;text-align:center;max-width:420px;padding:0 12px}
+</style>
+</head>
+<body>
+<div class="game">
+  <canvas id="board" width="280" height="560"></canvas>
+  <div class="side">
+    <div class="box">Следующая<canvas id="next" width="80" height="80"></canvas></div>
+    <div class="box">Очки<b id="score">0</b></div>
+    <div class="box">Линии<b id="lines">0</b></div>
+    <div class="box">Уровень<b id="level">1</b></div>
+    <button id="pause">Пауза (P)</button>
+    <button id="restart">Заново</button>
+  </div>
+</div>
+<div class="pad">
+  <button data-a="left">◀</button><button data-a="rotate">⟳</button><button data-a="right">▶</button>
+  <button data-a="down">▼</button><button data-a="hard">⤓</button>
+</div>
+<div class="hint">Клавиши: ← → — движение, ↑ — поворот, ↓ — ускорить, пробел — мгновенный сброс, P — пауза</div>
+<script>
+const COLS=10, ROWS=20, S=28;
+const SHAPES={
+  I:[[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
+  J:[[1,0,0],[1,1,1],[0,0,0]], L:[[0,0,1],[1,1,1],[0,0,0]],
+  O:[[1,1],[1,1]], S:[[0,1,1],[1,1,0],[0,0,0]],
+  T:[[0,1,0],[1,1,1],[0,0,0]], Z:[[1,1,0],[0,1,1],[0,0,0]]
+};
+const COLORS={I:'#22d3ee',J:'#3b82f6',L:'#f59e0b',O:'#facc15',S:'#22c55e',T:'#a855f7',Z:'#ef4444'};
+const cv=document.getElementById('board'), ctx=cv.getContext('2d');
+const nv=document.getElementById('next'), nctx=nv.getContext('2d');
+let board,cur,next,bag,score,lines,level,over,paused,acc,prev;
+
+function newBag(){
+  const k=Object.keys(SHAPES);
+  for(let i=k.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[k[i],k[j]]=[k[j],k[i]];}
+  return k;
+}
+function take(){
+  if(!bag.length) bag=newBag();
+  const t=bag.pop(), m=SHAPES[t].map(r=>r.slice());
+  return {t,m,x:(COLS-m.length)/2|0,y:0};
+}
+function reset(){
+  board=Array.from({length:ROWS},()=>Array(COLS).fill(0));
+  bag=[];score=0;lines=0;level=1;over=false;paused=false;acc=0;prev=performance.now();
+  cur=take();next=take();updateUI();
+}
+function collide(p,m=p.m,dx=0,dy=0){
+  for(let y=0;y<m.length;y++)for(let x=0;x<m[y].length;x++){
+    if(!m[y][x])continue;
+    const nx=p.x+x+dx, ny=p.y+y+dy;
+    if(nx<0||nx>=COLS||ny>=ROWS)return true;
+    if(ny>=0&&board[ny][nx])return true;
+  }
+  return false;
+}
+function move(dx){ if(!over&&!paused&&!collide(cur,cur.m,dx,0)) cur.x+=dx; }
+function rotate(){
+  if(over||paused)return;
+  const m=cur.m[0].map((_,i)=>cur.m.map(r=>r[i]).reverse());
+  for(const k of [0,-1,1,-2,2]) if(!collide(cur,m,k,0)){cur.m=m;cur.x+=k;return;}
+}
+function lock(){
+  cur.m.forEach((r,y)=>r.forEach((v,x)=>{
+    if(v&&cur.y+y>=0) board[cur.y+y][cur.x+x]=cur.t;
+  }));
+  let n=0;
+  for(let y=ROWS-1;y>=0;y--){
+    if(board[y].every(c=>c)){board.splice(y,1);board.unshift(Array(COLS).fill(0));n++;y++;}
+  }
+  if(n){score+=[0,100,300,500,800][n]*level;lines+=n;level=1+(lines/10|0);}
+  cur=next;next=take();
+  if(collide(cur)) over=true;
+  updateUI();
+}
+function step(){ if(!collide(cur,cur.m,0,1)) cur.y++; else lock(); }
+function soft(){ if(over||paused)return; step(); score+=1; updateUI(); }
+function hard(){
+  if(over||paused)return;
+  while(!collide(cur,cur.m,0,1)){cur.y++;score+=2;}
+  lock();
+}
+function updateUI(){
+  document.getElementById('score').textContent=score;
+  document.getElementById('lines').textContent=lines;
+  document.getElementById('level').textContent=level;
+}
+function cell(c,x,y,color,size=S){
+  c.fillStyle=color;
+  c.fillRect(x*size+1,y*size+1,size-2,size-2);
+}
+function draw(){
+  const css=getComputedStyle(document.documentElement);
+  ctx.fillStyle=css.getPropertyValue('--panel');
+  ctx.fillRect(0,0,cv.width,cv.height);
+  const empty=css.getPropertyValue('--cell');
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++)
+    cell(ctx,x,y,board[y][x]?COLORS[board[y][x]]:empty);
+  if(!over){
+    let gy=0; while(!collide(cur,cur.m,0,gy+1)) gy++;
+    ctx.globalAlpha=.25;
+    cur.m.forEach((r,y)=>r.forEach((v,x)=>v&&cell(ctx,cur.x+x,cur.y+y+gy,COLORS[cur.t])));
+    ctx.globalAlpha=1;
+    cur.m.forEach((r,y)=>r.forEach((v,x)=>v&&cur.y+y>=0&&cell(ctx,cur.x+x,cur.y+y,COLORS[cur.t])));
+  }
+  nctx.fillStyle=css.getPropertyValue('--panel');
+  nctx.fillRect(0,0,80,80);
+  const off=(4-next.m.length)/2;
+  next.m.forEach((r,y)=>r.forEach((v,x)=>v&&cell(nctx,x+off,y+off,COLORS[next.t],20)));
+  if(over||paused){
+    ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(0,0,cv.width,cv.height);
+    ctx.fillStyle='#fff';ctx.textAlign='center';ctx.font='bold 28px system-ui,sans-serif';
+    ctx.fillText(over?'Игра окончена':'Пауза',cv.width/2,cv.height/2);
+    if(over){ctx.font='16px system-ui,sans-serif';ctx.fillText('Нажмите «Заново»',cv.width/2,cv.height/2+30);}
+  }
+}
+function loop(t){
+  const dt=t-prev; prev=t;
+  if(!over&&!paused){
+    acc+=dt;
+    const interval=Math.max(80,800-(level-1)*70);
+    while(acc>=interval){acc-=interval;step();}
+  }
+  draw();
+  requestAnimationFrame(loop);
+}
+const actions={left:()=>move(-1),right:()=>move(1),rotate,down:soft,hard};
+document.addEventListener('keydown',e=>{
+  const map={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'rotate',ArrowDown:'down',' ':'hard'};
+  if(map[e.key]){e.preventDefault();actions[map[e.key]]();}
+  else if(e.key==='p'||e.key==='P'||e.key==='з'||e.key==='З') togglePause();
+});
+document.querySelectorAll('[data-a]').forEach(b=>b.addEventListener('click',()=>actions[b.dataset.a]()));
+function togglePause(){ if(!over) paused=!paused; }
+document.getElementById('pause').onclick=togglePause;
+document.getElementById('restart').onclick=reset;
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
